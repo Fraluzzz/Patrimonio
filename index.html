@@ -395,10 +395,10 @@ select.form-input{cursor:pointer}
     </div>
   </div>
   <div class="asset-breakdown">
-    <div class="asset-card"><div class="asset-icon">🏦</div><div class="asset-label">Liquidità</div><div class="asset-val" id="ab-cash">€0</div><div class="asset-pct" id="ab-cash-pct">–</div></div>
-    <div class="asset-card"><div class="asset-icon">📈</div><div class="asset-label">ETF / Azioni</div><div class="asset-val" id="ab-etf">€0</div><div class="asset-pct" id="ab-etf-pct">–</div></div>
-    <div class="asset-card"><div class="asset-icon">🪙</div><div class="asset-label">Crypto</div><div class="asset-val" id="ab-crypto">€0</div><div class="asset-pct" id="ab-crypto-pct">–</div></div>
-    <div class="asset-card"><div class="asset-icon">🏠</div><div class="asset-label">Altro</div><div class="asset-val" id="ab-altro">€0</div><div class="asset-pct" id="ab-altro-pct">–</div></div>
+    <div class="asset-card"><div class="asset-icon">🏦</div><div class="asset-label">Liquidità</div><div class="asset-val" id="ab-cash">€0</div><div class="asset-pct hide-val" id="ab-cash-pct">–</div></div>
+    <div class="asset-card"><div class="asset-icon">📈</div><div class="asset-label">ETF / Azioni</div><div class="asset-val" id="ab-etf">€0</div><div class="asset-pct hide-val" id="ab-etf-pct">–</div></div>
+    <div class="asset-card"><div class="asset-icon">🪙</div><div class="asset-label">Crypto</div><div class="asset-val" id="ab-crypto">€0</div><div class="asset-pct hide-val" id="ab-crypto-pct">–</div></div>
+    <div class="asset-card"><div class="asset-icon">🏠</div><div class="asset-label">Altro</div><div class="asset-val" id="ab-altro">€0</div><div class="asset-pct hide-val" id="ab-altro-pct">–</div></div>
   </div>
   <div class="section-title" style="padding:0 16px">Questo mese</div>
   <div class="scroll-row">
@@ -646,7 +646,7 @@ select.form-input{cursor:pointer}
 
   <div class="section" style="padding-bottom:24px">
     <div style="text-align:center;font-size:12px;color:var(--text3);line-height:1.7">
-      Patrimonio v8.1<br>
+      Patrimonio v8.3<br>
       I dati sono salvati solo su questo dispositivo
     </div>
   </div>
@@ -857,7 +857,7 @@ select.form-input{cursor:pointer}
 <div class="modal-overlay" id="debtDetailModal">
   <div class="modal">
     <div class="modal-handle"></div>
-    <div class="modal-title" id="dd-title">Voce</div>
+    <div class="hide-val modal-title" id="dd-title">Voce</div>
     <div id="dd-body"></div>
     <button class="btn-primary" id="dd-toggle-btn" onclick="ddToggle()">Segna come saldato</button>
     <button class="btn-danger" onclick="ddDelete()">Elimina</button>
@@ -3337,7 +3337,7 @@ function drawDonut(canvasId,legendId,segments){
     <span class="legend-dot" style="background:${sg.color}"></span>
     <span class="legend-name">${esc(sg.label)}</span>
     <span class="legend-val hide-val">€${fmt(sg.value)}</span>
-    <span class="legend-pct">${((sg.value/total)*100).toFixed(0)}%</span>
+    <span class="legend-pct hide-val">${((sg.value/total)*100).toFixed(0)}%</span>
   </div>`).join('');
 }
 
@@ -3949,8 +3949,8 @@ function renderDebiti(){
           <svg><use href="#i-${d.saldato?'check':(isCredit?'arrow-in':'arrow-out')}"/></svg>
         </span>
         <span class="row-main">
-          <span class="row-title" style="${d.saldato?'text-decoration:line-through':''}">${esc(d.persona)}</span>
-          <span class="row-sub">${parts.join(' · ')||'—'}${(!d.saldato&&d.rimborsato)?` · ${fmt(d.rimborsato)} di ${fmt(d.amount)} rientrati`:''}${late?' <span class="pill-state pill-late">SCADUTO</span>':''}${d.saldato?' <span class="pill-state pill-done">SALDATO</span>':''}</span>
+          <span class="row-title hide-val" style="${d.saldato?'text-decoration:line-through':''}">${esc(d.persona)}</span>
+          <span class="row-sub"><span class="hide-val">${parts.join(' · ')||'—'}${(!d.saldato&&d.rimborsato)?` · ${fmt(d.rimborsato)} di ${fmt(d.amount)} rientrati`:''}</span>${late?' <span class="pill-state pill-late">SCADUTO</span>':''}${d.saldato?' <span class="pill-state pill-done">SALDATO</span>':''}</span>
         </span>
         <span class="row-right">
           <span class="row-val hide-val" style="color:${isCredit?'var(--green)':'var(--red)'}">${isCredit?'+':'−'}€${fmt(d.saldato?d.amount:residuoDebito(d))}</span>
@@ -3976,14 +3976,14 @@ function openDebtDetail(id){
   document.getElementById('dd-body').innerHTML=`
     <div class="dt-hero">
       <div class="dt-hero-v hide-val" style="color:${isCredit?'var(--green)':'var(--red)'}">${isCredit?'+':'−'}€${fmt(d.amount)}</div>
-      <div class="dt-hero-s">${isCredit?'Ti deve':'Devi a'} ${esc(d.persona)}${d.saldato?' · <span class="pill-state pill-done">SALDATO</span>':''}</div>
+      <div class="dt-hero-s">${isCredit?'Ti deve':'Devi a'} <span class="hide-val">${esc(d.persona)}</span>${d.saldato?' · <span class="pill-state pill-done">SALDATO</span>':''}</div>
     </div>
     <div class="dt-grid">
-      <div class="dt-cell"><div class="dt-k">Motivo</div><div class="dt-v">${esc(d.motivo||'—')}</div></div>
+      <div class="dt-cell"><div class="dt-k">Motivo</div><div class="dt-v hide-val">${esc(d.motivo||'—')}</div></div>
       <div class="dt-cell"><div class="dt-k">Conto</div><div class="dt-v">${esc(conto?.name||'Nessuno')}</div></div>
       <div class="dt-cell"><div class="dt-k">Scadenza</div><div class="dt-v" style="${late?'color:var(--red)':''}">${scad?scad.toLocaleDateString('it-IT',{day:'numeric',month:'short',year:'numeric'}):'Nessuna'}</div></div>
       <div class="dt-cell"><div class="dt-k">Registrato</div><div class="dt-v">${d.dataCreazione?new Date(d.dataCreazione).toLocaleDateString('it-IT',{day:'numeric',month:'short',year:'numeric'}):'—'}</div></div>
-      ${d.note?`<div class="dt-cell" style="grid-column:1/-1"><div class="dt-k">Note</div><div class="dt-v">${esc(d.note)}</div></div>`:''}
+      ${d.note?`<div class="dt-cell" style="grid-column:1/-1"><div class="dt-k">Note</div><div class="dt-v hide-val">${esc(d.note)}</div></div>`:''}
     </div>`;
   document.getElementById('dd-toggle-btn').textContent=d.saldato?'Riapri':'Segna come saldato';
   openModal('debtDetailModal');
