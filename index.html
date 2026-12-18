@@ -646,7 +646,7 @@ select.form-input{cursor:pointer}
 
   <div class="section" style="padding-bottom:24px">
     <div style="text-align:center;font-size:12px;color:var(--text3);line-height:1.7">
-      Patrimonio v8.3<br>
+      Patrimonio v8.4<br>
       I dati sono salvati solo su questo dispositivo
     </div>
   </div>
@@ -1003,6 +1003,7 @@ select.form-input{cursor:pointer}
       </div>
     </div>
     <button class="btn-primary" id="conto-save-btn" onclick="saveConto()">Aggiungi</button>
+    <button class="btn-danger" id="conto-chiudi-btn" onclick="chiudiConto()" style="display:none">Chiudi conto</button>
     <button class="btn-secondary" onclick="closeModal('contoModal')">Annulla</button>
   </div>
 </div>
@@ -1600,7 +1601,7 @@ function initAddModal(){
   renderCatPills();
   // Conto select
   const cSel=document.getElementById('add-conto');
-  cSel.innerHTML='<option value="">Nessun conto</option>'+state.conti.map(c=>`<option value="${c.id}"${tx?.contoId===c.id?' selected':''}>${esc(c.name)} (€${fmt(c.saldo)})</option>`).join('');
+  cSel.innerHTML='<option value="">Nessun conto</option>'+contiAperti(tx?.contoId).map(c=>`<option value="${c.id}"${tx?.contoId===c.id?' selected':''}>${esc(c.name)} (€${fmt(c.saldo)})</option>`).join('');
   // Tag suggestions datalist
   renderTagPicker();
 }
@@ -2029,7 +2030,7 @@ function renderSplitEditor(){
 
   const cSel=document.getElementById('split-conto');
   cSel.innerHTML='<option value="">Nessun conto</option>'+
-    state.conti.map(c=>`<option value="${c.id}"${splitData.contoId===c.id?' selected':''}>${esc(c.name)} (€${fmt(c.saldo)})</option>`).join('');
+    contiAperti().map(c=>`<option value="${c.id}"${splitData.contoId===c.id?' selected':''}>${esc(c.name)} (€${fmt(c.saldo)})</option>`).join('');
 
   document.getElementById('split-rows').innerHTML=splitData.articoli.map((a,i)=>{
     const c=a.cat?CATEGORIES.find(x=>x.id===a.cat):null;
@@ -2314,7 +2315,7 @@ function openInvestModal(id){
   const invContoSel=document.getElementById('invest-conto');
   if(invContoSel){
     invContoSel.innerHTML='<option value="">Nessun movimento su conto</option>'+
-      state.conti.map(c=>`<option value="${c.id}">${esc(c.name)} (€${fmt(c.saldo)})</option>`).join('');
+      contiAperti().map(c=>`<option value="${c.id}">${esc(c.name)} (€${fmt(c.saldo)})</option>`).join('');
     // In modifica non addebitare di nuovo
     document.getElementById('invest-conto-group').style.display=editingInvId?'none':'block';
   }
@@ -2376,6 +2377,12 @@ function saveInvestment(){
 function deleteInvestment(id){if(!confirm('Eliminare?'))return;state.investments=state.investments.filter(i=>i.id!==id);snapshotPatrimonio();saveState();renderAll();scheduleSync();}
 
 // ── CONTI ─────────────────────────────────────────────────────
+/** Conti utilizzabili: quelli chiusi restano nei dati (le vecchie transazioni
+ *  ne conservano il nome) ma spariscono dai menu e dagli elenchi. */
+function contiAperti(tenere){
+  return state.conti.filter(c=>!c.chiuso || (tenere!=null && c.id===tenere));
+}
+
 function initContoModal(id){
   editingContoId=id||null;
   const c=id?state.conti.find(x=>x.id===id):null;
@@ -2383,6 +2390,9 @@ function initContoModal(id){
   document.getElementById('conto-save-btn').textContent=c?'Salva modifiche':'Aggiungi';
   document.getElementById('conto-name').value=c?c.name:'';
   document.getElementById('conto-type').value=c?c.type:'banca';
+  const cb=document.getElementById('conto-chiudi-btn');
+  cb.style.display=c?'block':'none';
+  cb.textContent=c&&c.chiuso?'Riapri conto':'Chiudi conto';
   // In modifica mostra saldo attuale invece del campo iniziale
   if(c){
     document.getElementById('conto-saldo-label').textContent='NUOVO SALDO (€)';
@@ -2418,6 +2428,37 @@ function saveConto(){
   }
   snapshotPatrimonio();saveState();closeModal('contoModal');renderAll();scheduleSync();
 }
+function chiudiConto(){
+  const c=state.conti.find(x=>x.id===editingContoId); if(!c) return;
+  if(c.chiuso){
+    c.chiuso=false;
+    snapshotPatrimonio();saveState();closeModal('contoModal');renderAll();scheduleSync();
+    return toast(`Conto "${c.name}" riaperto`,'ok');
+  }
+  // Un conto con soldi dentro non si chiude: il residuo sparirebbe dal patrimonio
+  if(Math.abs(c.saldo)>=0.005){
+    alert(`Il saldo di "${c.name}" è €${fmt(c.saldo)}.\n\nPrima sposta il residuo sul conto dove sono finiti i soldi con Impostazioni → Giro conto, poi torna qui e chiudilo.`);
+    return;
+  }
+  const usato = state.transactions.some(t=>t.contoId===c.id)
+             || (state.trasferimenti||[]).some(t=>t.daId===c.id||t.aId===c.id)
+             || state.debiti.some(d=>d.contoId===c.id)
+             || state.investments.some(i=>i.contoId===c.id);
+  if(!usato){
+    // Nessuna storia da conservare: si elimina del tutto
+    if(!confirm(`Eliminare "${c.name}"? Non è collegato a nessun movimento.`)) return;
+    state.conti=state.conti.filter(x=>x.id!==c.id);
+    editingContoId=null;
+    snapshotPatrimonio();saveState();closeModal('contoModal');renderAll();scheduleSync();
+    return toast(`Conto "${c.name}" eliminato`,'ok');
+  }
+  if(!confirm(`Chiudere "${c.name}"?\n\nSparirà dai menu e dagli elenchi, ma i movimenti passati conserveranno il suo nome. Potrai riaprirlo in qualsiasi momento.`)) return;
+  c.chiuso=true;
+  editingContoId=null;
+  snapshotPatrimonio();saveState();closeModal('contoModal');renderAll();scheduleSync();
+  toast(`Conto "${c.name}" chiuso`,'ok');
+}
+
 function deleteConto(id){
   const c=state.conti.find(x=>x.id===id);
   if(!c)return;
@@ -2434,10 +2475,10 @@ function deleteConto(id){
 
 // ── TRASFERIMENTO ─────────────────────────────────────────────
 function initTrasferimentoModal(){
-  const opts=state.conti.length?state.conti.map(c=>`<option value="${c.id}">${esc(c.name)} (€${fmt(c.saldo)})</option>`).join(''):'<option value="">Nessun conto</option>';
+  const opts=contiAperti().length?contiAperti().map(c=>`<option value="${c.id}">${esc(c.name)} (€${fmt(c.saldo)})</option>`).join(''):'<option value="">Nessun conto</option>';
   document.getElementById('trasf-da').innerHTML=opts;
   document.getElementById('trasf-a').innerHTML=opts;
-  if(state.conti.length>1)document.getElementById('trasf-a').selectedIndex=1;
+  if(contiAperti().length>1)document.getElementById('trasf-a').selectedIndex=1;
   document.getElementById('trasf-amount').value='';
   document.getElementById('trasf-date').value=new Date().toISOString().split('T')[0];
   document.getElementById('trasf-note').value='';
@@ -2471,7 +2512,7 @@ function initDebitoModal(){
   document.getElementById('dtype-attivo').classList.add('selected');
   document.getElementById('dtype-passivo').classList.remove('selected');
   const cSel=document.getElementById('debito-conto');
-  cSel.innerHTML='<option value="">Nessun movimento su conto</option>'+state.conti.map(c=>`<option value="${c.id}">${esc(c.name)} (€${fmt(c.saldo)})</option>`).join('');
+  cSel.innerHTML='<option value="">Nessun movimento su conto</option>'+contiAperti().map(c=>`<option value="${c.id}">${esc(c.name)} (€${fmt(c.saldo)})</option>`).join('');
 }
 function setDebitoType(t){selectedDebitoType=t;document.getElementById('dtype-attivo').classList.toggle('selected',t==='attivo');document.getElementById('dtype-passivo').classList.toggle('selected',t==='passivo');}
 function saveDebito(){
@@ -2516,7 +2557,7 @@ function toggleSaldato(id){
     document.getElementById('salda-titolo').textContent =
       (d.tipo==='attivo'?'Restituzione da ':'Pagamento a ')+d.persona+' · €'+fmt(residuoDebito(d));
     document.getElementById('salda-conto').innerHTML='<option value="">Nessun movimento su conto</option>'+
-      state.conti.map(c=>`<option value="${c.id}"${d.contoId===c.id?' selected':''}>${esc(c.name)} (€${fmt(c.saldo)})</option>`).join('');
+      contiAperti().map(c=>`<option value="${c.id}"${d.contoId===c.id?' selected':''}>${esc(c.name)} (€${fmt(c.saldo)})</option>`).join('');
     document.getElementById('salda-data').value=isoLocale(new Date());
     openModal('saldaModal');
     return;
@@ -3377,8 +3418,8 @@ function renderDashboard(){
   // Conti
   const icons={banca:'🏦',broker:'📈',crypto:'🪙',contanti:'💵',altro:'💼'};
   const cEl=document.getElementById('dash-conti-list');
-  if(!state.conti.length){cEl.innerHTML='<div class="empty"><div class="empty-text">Nessun conto</div><div class="empty-sub">Aggiungine uno in Impostazioni</div></div>';}
-  else{cEl.innerHTML=state.conti.map(c=>`<div class="list-item"><div class="list-icon" style="background:var(--bg3)">${icons[c.type]||'💼'}</div><div class="list-main"><div class="list-name">${esc(c.name)}</div></div><div class="list-right"><div class="list-val hide-val">€${fmt(c.saldo)}</div></div></div>`).join('');}
+  if(!contiAperti().length){cEl.innerHTML='<div class="empty"><div class="empty-text">Nessun conto</div><div class="empty-sub">Aggiungine uno in Impostazioni</div></div>';}
+  else{cEl.innerHTML=contiAperti().map(c=>`<div class="list-item"><div class="list-icon" style="background:var(--bg3)">${icons[c.type]||'💼'}</div><div class="list-main"><div class="list-name">${esc(c.name)}</div></div><div class="list-right"><div class="list-val hide-val">€${fmt(c.saldo)}</div></div></div>`).join('');}
   // Recent tx
   const rEl=document.getElementById('recent-tx-list');
   const sorted=[...state.transactions].sort((a,b)=>new Date(b.date)-new Date(a.date)).slice(0,5);
@@ -3745,7 +3786,7 @@ function apriVersamento(id){
   document.getElementById('vers-data').value=new Date().toISOString().split('T')[0];
   const sel=document.getElementById('vers-conto');
   sel.innerHTML='<option value="">Nessun movimento su conto</option>'+
-    state.conti.map(c=>`<option value="${c.id}"${inv.contoId===c.id?' selected':''}>${esc(c.name)} (€${fmt(c.saldo)})</option>`).join('');
+    contiAperti().map(c=>`<option value="${c.id}"${inv.contoId===c.id?' selected':''}>${esc(c.name)} (€${fmt(c.saldo)})</option>`).join('');
   document.getElementById('vers-cat').innerHTML=catsPerTipo('entrata').map(c=>
     `<option value="${c.id}"${c.id==='saveback'?' selected':''}>${esc(c.label)}</option>`).join('');
   document.getElementById('vers-desc').value='';
@@ -4018,11 +4059,12 @@ function renderSettings(){
   const tipi={banca:'Conto bancario',broker:'Broker',crypto:'Exchange',contanti:'Contanti',altro:'Altro'};
   const el=document.getElementById('conti-list-settings');
   if(!el) return;
-  let html=state.conti.map(c=>{
+  const ordinati=[...state.conti.filter(c=>!c.chiuso),...state.conti.filter(c=>c.chiuso)];
+  let html=ordinati.map(c=>{
     const col=icons[c.type]||'#94a3b8';
-    return `<button class="set-row" onclick="openContoModal(${c.id})">
+    return `<button class="set-row" onclick="openContoModal(${c.id})" style="${c.chiuso?'opacity:.45':''}">
       <span class="set-icon" style="background:${col}22;color:${col}"><svg><use href="#i-trend"/></svg></span>
-      <span class="set-body"><span class="set-lbl">${esc(c.name)}</span><span class="set-sub">${esc(tipi[c.type]||'')} · <span class="hide-val">€${fmt(c.saldo)}</span></span></span>
+      <span class="set-body"><span class="set-lbl">${esc(c.name)}</span><span class="set-sub">${c.chiuso?'Chiuso':`${esc(tipi[c.type]||'')} · <span class="hide-val">€${fmt(c.saldo)}</span>`}</span></span>
       <svg class="row-arrow"><use href="#i-chevron"/></svg>
     </button>`;
   }).join('');
@@ -4107,7 +4149,7 @@ function exportPDF(){
   </div>
   <h2>Conti</h2>
   <table><tr><th>Conto</th><th>Tipo</th><th>Saldo</th></tr>
-  ${state.conti.map(c=>`<tr><td>${esc(c.name)}</td><td>${c.type}</td><td>€${fmt(c.saldo)}</td></tr>`).join('')}
+  ${contiAperti().map(c=>`<tr><td>${esc(c.name)}</td><td>${c.type}</td><td>€${fmt(c.saldo)}</td></tr>`).join('')}
   </table>
   <h2>Riepilogo ${mesi[targetMonth]} ${targetYear}</h2>
   <div class="grid">
