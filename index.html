@@ -657,7 +657,7 @@ select.form-input{cursor:pointer}
 
   <div class="section" style="padding-bottom:24px">
     <div style="text-align:center;font-size:12px;color:var(--text3);line-height:1.7">
-      Patrimonio v9.1<br>
+      Patrimonio v9.2<br>
       <span id="foot-storage">I dati sono salvati solo su questo dispositivo</span>
     </div>
   </div>
@@ -1517,6 +1517,9 @@ function jsonStabile(v){
 function ugualeAlCloud(data){
   try{ return jsonStabile(JSON.parse(JSON.stringify(datiPerCloud())))===jsonStabile(data); }catch(e){ return false; }
 }
+function cloudVuoto(d){
+  return !d || !((d.transactions||[]).length || (d.conti||[]).length || (d.investments||[]).length);
+}
 function vuotoLocale(){
   return !state.transactions.length && !state.conti.length && !state.investments.length;
 }
@@ -1559,11 +1562,17 @@ async function _allinea(){
     if(error) throw error;
     cloud.errore='';
 
-    if(!row){ await inviaCloud(true,true); return; }        // primo caricamento
+    if(!row){                                                // cloud ancora vuoto
+      // Un dispositivo vuoto (es. Safari aperto dal link di conferma) non deve caricare niente
+      if(!vuotoLocale()) await inviaCloud(true,true);
+      return;
+    }
     if(row.updated_at===state._cloudAt){                     // nessun cambio altrove
       if(state._dirty) await inviaCloud(false,true);
       return;
     }
+    // Sul cloud c'è solo un salvataggio vuoto e qui ci sono dati veri: carico questi senza chiedere
+    if(cloudVuoto(row.data) && !vuotoLocale()){ await inviaCloud(true,true); return; }
     // Contenuto identico (es. dopo esci/rientra): basta ricollegarsi
     if(ugualeAlCloud(row.data)){
       state._cloudAt=row.updated_at; state._dirty=false; salvaLocale(); return;
@@ -1619,6 +1628,7 @@ async function inviaCloud(sovrascrivi, daAllinea){
   if(!cloud.pronto && !daAllinea) return;          // l'avvio non ha ancora controllato il cloud
   if(cloud.inCorso){ programmaInvioCloud(); return; }
   if(!sovrascrivi && !state._dirty) return;
+  if(!sovrascrivi && !state._cloudAt){ await allineaCloud(); return; }
   cloud.inCorso=true; clearTimeout(cloud.retry); renderCloudStato();
   const gen=cloud.gen;
   let conflitto=false;
