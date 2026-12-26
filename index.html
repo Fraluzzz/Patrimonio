@@ -613,6 +613,17 @@ select.form-input{cursor:pointer}
   </div>
 
   <div class="section">
+    <div class="section-title">Cloud</div>
+    <div class="set-group">
+      <button class="set-row" onclick="openModal('cloudModal')">
+        <span class="set-icon" style="background:rgba(16,185,129,.14);color:var(--green)"><svg><use href="#i-refresh"/></svg></span>
+        <span class="set-body"><span class="set-lbl">Account e sincronizzazione</span><span class="set-sub" id="cloud-status">Avvio…</span></span>
+        <svg class="row-arrow"><use href="#i-chevron"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <div class="section">
     <div class="section-title">Dati</div>
     <div class="set-group">
       <button class="set-row" onclick="openModal('exportModal')">
@@ -646,8 +657,8 @@ select.form-input{cursor:pointer}
 
   <div class="section" style="padding-bottom:24px">
     <div style="text-align:center;font-size:12px;color:var(--text3);line-height:1.7">
-      Patrimonio v8.4<br>
-      I dati sono salvati solo su questo dispositivo
+      Patrimonio v9.1<br>
+      <span id="foot-storage">I dati sono salvati solo su questo dispositivo</span>
     </div>
   </div>
 </div>
@@ -908,6 +919,34 @@ select.form-input{cursor:pointer}
     </div>
     <button class="btn-primary" onclick="creaDebitoDaMovimento()">Apri un nuovo credito/debito</button>
     <button class="btn-secondary" onclick="closeModal('linkDebitoModal')">Solo il movimento, grazie</button>
+  </div>
+</div>
+
+<!-- MODAL: CLOUD -->
+<div class="modal-overlay" id="cloudModal">
+  <div class="modal">
+    <div class="modal-handle"></div>
+    <div class="modal-title">Account e sincronizzazione</div>
+    <div id="cloud-out">
+      <p style="font-size:13px;color:var(--text2);margin-bottom:16px;line-height:1.6">
+        Con l'account i dati vengono salvati anche sul cloud: niente più backup a mano e accesso da qualsiasi dispositivo, PC compreso.
+        La prima volta premi <b>Crea account</b>; sugli altri dispositivi usa <b>Accedi</b> con la stessa email e password.
+      </p>
+      <div class="form-group"><label class="form-label">EMAIL</label><input type="email" class="form-input" id="cloud-email" autocomplete="username" autocapitalize="off"></div>
+      <div class="form-group"><label class="form-label">PASSWORD</label><input type="password" class="form-input" id="cloud-pw" autocomplete="current-password" placeholder="Almeno 6 caratteri"></div>
+      <div id="cloud-msg" style="font-size:13px;line-height:1.6;margin-bottom:14px"></div>
+      <button class="btn-primary" onclick="accediCloud(false)">Accedi</button>
+      <button class="btn-secondary" onclick="accediCloud(true)">Crea account</button>
+    </div>
+    <div id="cloud-in" style="display:none">
+      <div id="cloud-info" style="font-size:13px;line-height:1.8;padding:12px 14px;background:var(--bg3);border-radius:var(--radius-sm);margin-bottom:14px"></div>
+      <p style="font-size:12px;color:var(--text3);margin-bottom:14px;line-height:1.6">
+        Ogni modifica viene salvata in automatico. Il backup JSON resta disponibile in Dati, ma non è più indispensabile.
+      </p>
+      <button class="btn-primary" onclick="sincronizzaOraCloud()">Sincronizza ora</button>
+      <button class="btn-danger" onclick="esciCloud()">Esci dall'account</button>
+    </div>
+    <button class="btn-secondary" onclick="closeModal('cloudModal')">Chiudi</button>
   </div>
 </div>
 
@@ -1418,6 +1457,11 @@ function nextId(){
 }
 
 function saveState(){
+  // Dopo l'avvio ogni salvataggio è una modifica da mandare al cloud
+  if(cloud.attivo){ state._dirty=true; cloud.gen++; programmaInvioCloud(); }
+  salvaLocale();
+}
+function salvaLocale(){
   try{
     localStorage.setItem('patrimonio_v3',JSON.stringify(state));
   }catch(e){
@@ -1444,6 +1488,241 @@ function loadState(){
       delete state.binanceKey; delete state.binanceSecret;
     }
   }catch(e){}
+}
+
+// ── CLOUD (Supabase) ──────────────────────────────────────────
+// Un'unica riga per utente con tutti i dati. Il telefono tiene sempre una
+// copia locale: l'app funziona anche offline e manda le modifiche appena può.
+// La chiave pubblicabile è fatta per stare nel codice: a proteggere i dati
+// sono il login e le regole (RLS) della tabella.
+const SB_URL='https://ezuqwblgbqaqpgbokeoh.supabase.co';
+const SB_KEY='sb_publishable_ZeRbziUpsVxuLTI1fCdEoQ_4bIFLBw5';
+const SB_LIB='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js';
+
+// Campi che restano su ogni dispositivo e non viaggiano
+const SOLO_LOCALI=['currentMonth','currentYear','viewMode','currentWeekOffset','_dirty','_cloudAt','bioLock','bioCredId'];
+
+const cloud={ sb:null, user:null, attivo:false, pronto:false, timer:null, retry:null, inCorso:false, allineando:null, gen:0, errore:'' };
+
+function datiPerCloud(){
+  const d={...state};
+  SOLO_LOCALI.forEach(k=>delete d[k]);
+  return d;
+}
+function jsonStabile(v){
+  if(Array.isArray(v)) return '['+v.map(jsonStabile).join(',')+']';
+  if(v&&typeof v==='object') return '{'+Object.keys(v).filter(k=>v[k]!==undefined).sort().map(k=>JSON.stringify(k)+':'+jsonStabile(v[k])).join(',')+'}';
+  return JSON.stringify(v===undefined?null:v);
+}
+function ugualeAlCloud(data){
+  try{ return jsonStabile(JSON.parse(JSON.stringify(datiPerCloud())))===jsonStabile(data); }catch(e){ return false; }
+}
+function vuotoLocale(){
+  return !state.transactions.length && !state.conti.length && !state.investments.length;
+}
+
+function caricaLibreriaCloud(){
+  return new Promise(res=>{
+    if(window.supabase) return res(true);
+    const sc=document.createElement('script');
+    sc.src=SB_LIB; sc.onload=()=>res(!!window.supabase); sc.onerror=()=>res(false);
+    document.head.appendChild(sc);
+  });
+}
+
+async function avviaCloud(){
+  cloud.attivo=true;
+  if(cloud.sb) return;
+  const ok=await caricaLibreriaCloud();
+  if(!ok){ cloud.errore='offline'; renderCloudStato(); return; }
+  cloud.errore='';
+  cloud.sb=window.supabase.createClient(SB_URL,SB_KEY,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
+  const { data } = await cloud.sb.auth.getSession();
+  cloud.user=data?.session?.user||null;
+  cloud.sb.auth.onAuthStateChange((_ev,sess)=>{ cloud.user=sess?.user||null; renderCloudStato(); });
+  if(cloud.user) await allineaCloud();
+  cloud.pronto=true;
+  renderCloudStato();
+  if(state._dirty && cloud.user) programmaInvioCloud();
+}
+
+/** Confronta il cloud con questo dispositivo e decide chi ha i dati giusti. */
+function allineaCloud(){
+  if(!cloud.sb||!cloud.user) return Promise.resolve();
+  if(!cloud.allineando) cloud.allineando=_allinea().finally(()=>{ cloud.allineando=null; });
+  return cloud.allineando;
+}
+async function _allinea(){
+  try{
+    const { data:row, error } = await cloud.sb.from('patrimonio')
+      .select('data,updated_at').eq('user_id',cloud.user.id).maybeSingle();
+    if(error) throw error;
+    cloud.errore='';
+
+    if(!row){ await inviaCloud(true,true); return; }        // primo caricamento
+    if(row.updated_at===state._cloudAt){                     // nessun cambio altrove
+      if(state._dirty) await inviaCloud(false,true);
+      return;
+    }
+    // Contenuto identico (es. dopo esci/rientra): basta ricollegarsi
+    if(ugualeAlCloud(row.data)){
+      state._cloudAt=row.updated_at; state._dirty=false; salvaLocale(); return;
+    }
+    // Il cloud è cambiato da un altro dispositivo (o questo non è mai stato collegato)
+    const maiCollegato=!state._cloudAt;
+    if(maiCollegato && vuotoLocale()){ adottaCloud(row); return; }
+    if(!maiCollegato && !state._dirty){ adottaCloud(row); return; }
+    const quando=new Date(row.updated_at).toLocaleString('it-IT',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+    const usaCloud=confirm(
+      `I dati sul cloud (salvati il ${quando}) sono diversi da quelli di questo dispositivo.\n\n`+
+      `OK = usa i dati del cloud (sostituiscono quelli di questo dispositivo)\n`+
+      `Annulla = carica sul cloud i dati di questo dispositivo`);
+    if(usaCloud) adottaCloud(row); else await inviaCloud(true,true);
+  }catch(e){
+    cloud.errore=String(e.message||e).slice(0,120);
+  }
+  renderCloudStato();
+}
+
+function adottaCloud(row){
+  // Copia di sicurezza di quello che c'era prima, nel caso servisse
+  try{ localStorage.setItem('patrimonio_v3_prima_del_cloud',localStorage.getItem('patrimonio_v3')||''); }catch(e){}
+  const locali={}; SOLO_LOCALI.forEach(k=>{ if(k in state) locali[k]=state[k]; });
+  state={...row.data,...locali};
+  ['transactions','investments','conti','debiti','trasferimenti','obiettivi','patrimonioStorico','tags'].forEach(k=>{ if(!Array.isArray(state[k])) state[k]=[]; });
+  // Durante l'adozione i salvataggi interni (categorie, rendering) non sono
+  // modifiche dell'utente: non devono tornare indietro al cloud
+  const eraAttivo=cloud.attivo; cloud.attivo=false;
+  try{
+    syncCategories(); migrateTags(); renderAll();
+  } finally { cloud.attivo=eraAttivo; }
+  state._cloudAt=row.updated_at; state._dirty=false;
+  clearTimeout(cloud.timer);
+  salvaLocale();
+  toast('Dati aggiornati dal cloud','ok');
+}
+
+function programmaInvioCloud(){
+  if(!cloud.sb||!cloud.user) return;
+  clearTimeout(cloud.timer);
+  cloud.timer=setTimeout(()=>inviaCloud(false),1500);
+  renderCloudStato();
+}
+
+/**
+ * Invia i dati. Senza `sovrascrivi` la scrittura riesce solo se il cloud è ancora
+ * quello visto l'ultima volta (controllo atomico lato database): se un altro
+ * dispositivo ha salvato nel frattempo, si passa al riallineamento.
+ */
+async function inviaCloud(sovrascrivi, daAllinea){
+  if(!cloud.sb||!cloud.user) return;
+  if(!cloud.pronto && !daAllinea) return;          // l'avvio non ha ancora controllato il cloud
+  if(cloud.inCorso){ programmaInvioCloud(); return; }
+  if(!sovrascrivi && !state._dirty) return;
+  cloud.inCorso=true; clearTimeout(cloud.retry); renderCloudStato();
+  const gen=cloud.gen;
+  let conflitto=false;
+  try{
+    const riga={ data:datiPerCloud(), updated_at:new Date().toISOString() };
+    let res;
+    if(!sovrascrivi && state._cloudAt){
+      res=await cloud.sb.from('patrimonio').update(riga)
+        .eq('user_id',cloud.user.id).eq('updated_at',state._cloudAt)
+        .select('updated_at').maybeSingle();
+      if(!res.error && !res.data) conflitto=true;
+    }else{
+      res=await cloud.sb.from('patrimonio').upsert({ user_id:cloud.user.id, ...riga })
+        .select('updated_at').single();
+    }
+    if(res.error) throw res.error;
+    if(!conflitto){
+      state._cloudAt=res.data.updated_at; cloud.errore='';
+      if(cloud.gen===gen) state._dirty=false;      // modifiche arrivate durante l'invio restano da inviare
+      salvaLocale();
+    }
+  }catch(e){
+    cloud.errore=String(e.message||e).slice(0,120);
+    clearTimeout(cloud.retry);
+    cloud.retry=setTimeout(()=>{ if(state._dirty) inviaCloud(false); },30000);
+  }
+  cloud.inCorso=false;
+  // Da dentro l'allineamento non posso richiamarlo (si aspetterebbe da solo): riprovo a breve
+  if(conflitto){ if(daAllinea) setTimeout(()=>allineaCloud(),1500); else await allineaCloud(); }
+  else if(state._dirty && !cloud.errore) programmaInvioCloud();
+  renderCloudStato();
+}
+
+async function accediCloud(registra){
+  const email=document.getElementById('cloud-email').value.trim();
+  const pw=document.getElementById('cloud-pw').value;
+  const box=document.getElementById('cloud-msg');
+  if(!cloud.sb){ box.innerHTML='<span style="color:var(--red)">Servizio non raggiungibile: controlla la connessione.</span>'; return; }
+  if(!email||pw.length<6){ box.innerHTML='<span style="color:var(--red)">Inserisci email e una password di almeno 6 caratteri.</span>'; return; }
+  box.innerHTML='<span style="color:var(--text2)">Attendi…</span>';
+  const fn = registra
+    ? cloud.sb.auth.signUp({ email, password:pw, options:{ emailRedirectTo:location.origin+location.pathname } })
+    : cloud.sb.auth.signInWithPassword({ email, password:pw });
+  const { data, error } = await fn;
+  if(error){
+    const m=/invalid login/i.test(error.message)?'Email o password sbagliate.'
+           :/not confirmed/i.test(error.message)?'Devi prima confermare l\'email: apri il link che ti è arrivato.'
+           :/already registered/i.test(error.message)?'Esiste già un account con questa email: usa Accedi.'
+           :error.message;
+    box.innerHTML=`<span style="color:var(--red)">${esc(m)}</span>`; return;
+  }
+  if(registra && !data.session){
+    box.innerHTML='<span style="color:var(--green)">Account creato. Ti è arrivata un\'email: apri il link per confermarlo, poi torna qui e premi Accedi.</span>';
+    return;
+  }
+  cloud.user=data.user;
+  document.getElementById('cloud-pw').value='';
+  await allineaCloud();
+  renderCloudModal(); renderCloudStato();
+  toast('Collegato al cloud','ok');
+}
+
+async function esciCloud(){
+  if(!confirm('Uscire dall\'account? I dati restano su questo dispositivo ma smettono di sincronizzarsi.')) return;
+  if(state._dirty) await inviaCloud(false);
+  await cloud.sb.auth.signOut();
+  cloud.user=null; state._cloudAt=null; salvaLocale();
+  renderCloudModal(); renderCloudStato();
+}
+
+function renderCloudModal(){
+  const out=document.getElementById('cloud-out'), inn=document.getElementById('cloud-in');
+  if(!out||!inn) return;
+  out.style.display=cloud.user?'none':'block';
+  inn.style.display=cloud.user?'block':'none';
+  document.getElementById('cloud-msg').innerHTML='';
+  if(cloud.user){
+    const t=state._cloudAt?new Date(state._cloudAt).toLocaleString('it-IT',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'mai';
+    document.getElementById('cloud-info').innerHTML=
+      `<div>Account: <b class="hide-val">${esc(cloud.user.email||'')}</b></div>
+       <div style="color:var(--text2)">Ultimo salvataggio: ${esc(t)}</div>
+       ${cloud.errore?`<div style="color:var(--red);font-size:12px;margin-top:6px">${esc(cloud.errore)}</div>`:''}`;
+  }
+}
+
+function renderCloudStato(){
+  const sub=document.getElementById('cloud-status'), foot=document.getElementById('foot-storage');
+  let testo;
+  if(!cloud.sb) testo = cloud.errore==='offline' ? 'Non raggiungibile — dati solo su questo dispositivo' : 'Avvio…';
+  else if(!cloud.user) testo='Non collegato — dati solo su questo dispositivo';
+  else if(cloud.inCorso) testo='Salvataggio in corso…';
+  else if(cloud.errore) testo='Errore: riprovo alla prossima modifica';
+  else if(state._dirty) testo='Modifiche da inviare';
+  else testo='Sincronizzato';
+  if(sub) sub.textContent=testo;
+  if(foot) foot.textContent = cloud.user ? 'Dati salvati su questo dispositivo e sul cloud' : 'I dati sono salvati solo su questo dispositivo';
+}
+
+async function sincronizzaOraCloud(){
+  if(!cloud.user) return;
+  await allineaCloud();
+  if(state._dirty) await inviaCloud(false);
+  renderCloudModal();
+  if(!cloud.errore) toast('Sincronizzato','ok');
 }
 
 // ── PATRIMONIO STORICO ────────────────────────────────────────
@@ -1494,6 +1773,7 @@ function openModal(id){
   if(id==='tagMgrModal') renderTagMgr();
   if(id==='contoModal' && !editingContoId) initContoModal();
   if(id==='apiKeyModal') document.getElementById('anthropic-api-key').value=state.anthropicKey||'';
+  if(id==='cloudModal') renderCloudModal();
   if(id==='obiettivoModal' && !editingObId) initObiettivoModal();
 }
 function closeModal(id){document.getElementById(id).classList.remove('open');}
@@ -2766,7 +3046,7 @@ async function syncToSheet(silent){
     const payload=buildSheetPayload();
     const d=await sheetCall(payload);
     state.sheetLastSync=new Date().toISOString();
-    saveState(); renderSettings();
+    salvaLocale(); renderSettings();
     if(!silent){
       if(d.version && d.version!==SHEET_SCRIPT_VERSION){
         alert('Sincronizzato, ma lo script sul foglio è alla versione '+d.version+
@@ -4176,7 +4456,7 @@ function exportPDF(){
 }
 
 // ── JSON IMPORT/EXPORT ────────────────────────────────────────
-function exportJSON(){const blob=new Blob([JSON.stringify(state,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='patrimonio_backup_'+new Date().toISOString().split('T')[0]+'.json';a.click();URL.revokeObjectURL(url);}
+function exportJSON(){const copia={...state};delete copia._dirty;delete copia._cloudAt;const blob=new Blob([JSON.stringify(copia,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='patrimonio_backup_'+new Date().toISOString().split('T')[0]+'.json';a.click();URL.revokeObjectURL(url);}
 function importData(){document.getElementById('import-file').click();}
 function handleImport(e){
   const file=e.target.files[0];if(!file)return;
@@ -4187,6 +4467,7 @@ function handleImport(e){
       if(confirm('Sovrascrivere tutti i dati con il backup importato?')){
         // Mantieni la chiave API locale — non viene esportata per sicurezza
         const savedKey=state.anthropicKey;
+        delete imp._dirty; delete imp._cloudAt;
         state={...state,...imp};
         if(!state.anthropicKey) state.anthropicKey=savedKey;
         syncCategories();migrateTags();
@@ -4294,7 +4575,7 @@ function parseBFFile(file){
   reader.readAsArrayBuffer(file);
 }
 
-function resetData(){if(!confirm('Sei sicuro? Azione irreversibile.'))return;state={transactions:[],investments:[],conti:[],debiti:[],trasferimenti:[],obiettivi:[],budget:null,anthropicKey:null,patrimonioStorico:[],currentMonth:new Date().getMonth(),currentYear:new Date().getFullYear(),viewMode:'mese',currentWeekOffset:0,categorie:DEFAULT_CATEGORIES.map(c=>({...c})),catStrictV1:true,catCleanV1:true,tags:[],sheetUrl:null,sheetAuto:false,sheetLastSync:null,geminiModel:null};saveState();renderAll();}
+function resetData(){if(!confirm(cloud.user?'Sei sicuro? I dati verranno cancellati anche dal cloud e da tutti i dispositivi collegati. Azione irreversibile.':'Sei sicuro? Azione irreversibile.'))return;const _ca=state._cloudAt;state={_cloudAt:_ca,transactions:[],investments:[],conti:[],debiti:[],trasferimenti:[],obiettivi:[],budget:null,anthropicKey:null,patrimonioStorico:[],currentMonth:new Date().getMonth(),currentYear:new Date().getFullYear(),viewMode:'mese',currentWeekOffset:0,categorie:DEFAULT_CATEGORIES.map(c=>({...c})),catStrictV1:true,catCleanV1:true,tags:[],sheetUrl:null,sheetAuto:false,sheetLastSync:null,geminiModel:null};saveState();renderAll();}
 
 // ── PRIVACY MODE ─────────────────────────────────────────────
 let privacyOn=false;
@@ -4579,7 +4860,9 @@ async function _doRefresh(silent=false){
     lastRefreshAt=Date.now();
   }
 
-  if(updated){ snapshotPatrimonio(); saveState(); renderAll(); }
+  // I prezzi li scarica ogni dispositivo da sé: si salvano solo in locale,
+  // altrimenti due dispositivi aperti si contenderebbero il cloud
+  if(updated){ snapshotPatrimonio(); salvaLocale(); renderAll(); }
 
   if(!silent){
     if(scaduto){
@@ -4856,6 +5139,14 @@ document.addEventListener('visibilitychange',()=>{
   if(document.visibilityState==='visible' && REFRESH_PAGES.includes(currentPage)){
     refreshPricesSilent();
   }
+  if(cloud.user && cloud.pronto){
+    if(document.visibilityState==='visible') allineaCloud();
+    else if(state._dirty){ clearTimeout(cloud.timer); inviaCloud(false); }
+  }
+});
+window.addEventListener('online',()=>{
+  if(!cloud.sb) avviaCloud();
+  else if(cloud.user && cloud.pronto) allineaCloud();
 });
 
 // ── INIT ─────────────────────────────────────────────────────
@@ -4870,6 +5161,7 @@ snapshotPatrimonio();
 renderAll();
 refreshPricesSilent();
 startAutoRefresh();
+avviaCloud();
 </script>
 </body>
 </html>
