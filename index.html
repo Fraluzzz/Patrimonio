@@ -638,7 +638,7 @@ select.form-input{cursor:pointer}
       </button>
       <button class="set-row" onclick="exportJSON()">
         <span class="set-icon" style="background:rgba(148,163,184,.14);color:var(--text2)"><svg><use href="#i-export"/></svg></span>
-        <span class="set-body"><span class="set-lbl">Backup completo</span><span class="set-sub">Salva tutti i dati in JSON</span></span>
+        <span class="set-body"><span class="set-lbl">Backup completo</span><span class="set-sub" id="backup-status">Salva tutti i dati in JSON</span></span>
         <svg class="row-arrow"><use href="#i-chevron"/></svg>
       </button>
       <button class="set-row" onclick="importData()">
@@ -657,7 +657,7 @@ select.form-input{cursor:pointer}
 
   <div class="section" style="padding-bottom:24px">
     <div style="text-align:center;font-size:12px;color:var(--text3);line-height:1.7">
-      Patrimonio v9.2<br>
+      Patrimonio v9.3<br>
       <span id="foot-storage">I dati sono salvati solo su questo dispositivo</span>
     </div>
   </div>
@@ -941,12 +941,28 @@ select.form-input{cursor:pointer}
     <div id="cloud-in" style="display:none">
       <div id="cloud-info" style="font-size:13px;line-height:1.8;padding:12px 14px;background:var(--bg3);border-radius:var(--radius-sm);margin-bottom:14px"></div>
       <p style="font-size:12px;color:var(--text3);margin-bottom:14px;line-height:1.6">
-        Ogni modifica viene salvata in automatico. Il backup JSON resta disponibile in Dati, ma non è più indispensabile.
+        Ogni modifica viene salvata in automatico. Ogni giorno l'app tiene anche una copia dei dati sul cloud (le ultime 30), da ripristinare se sbagli qualcosa. Il backup JSON in Dati resta la copia da conservare fuori da tutto.
       </p>
       <button class="btn-primary" onclick="sincronizzaOraCloud()">Sincronizza ora</button>
+      <button class="btn-secondary" onclick="openModal('copieModal')">Copie di sicurezza</button>
       <button class="btn-danger" onclick="esciCloud()">Esci dall'account</button>
     </div>
     <button class="btn-secondary" onclick="closeModal('cloudModal')">Chiudi</button>
+  </div>
+</div>
+
+<!-- MODAL: COPIE DI SICUREZZA -->
+<div class="modal-overlay" id="copieModal">
+  <div class="modal">
+    <div class="modal-handle"></div>
+    <div class="modal-title">Copie di sicurezza</div>
+    <p style="font-size:12px;color:var(--text3);margin-bottom:14px;line-height:1.6">
+      Una copia al giorno, in automatico, più una prima di ogni ripristino. Si tengono le ultime 30.
+      Ripristinare una copia sostituisce i dati su tutti i dispositivi; prima l'app salva comunque una copia di quelli attuali.
+    </p>
+    <div id="copie-list" style="margin-bottom:6px"></div>
+    <button class="btn-secondary" onclick="creaCopiaOra()">Crea una copia adesso</button>
+    <button class="btn-secondary" onclick="closeModal('copieModal')">Chiudi</button>
   </div>
 </div>
 
@@ -1502,7 +1518,7 @@ const SB_LIB='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/um
 // Campi che restano su ogni dispositivo e non viaggiano
 const SOLO_LOCALI=['currentMonth','currentYear','viewMode','currentWeekOffset','_dirty','_cloudAt','bioLock','bioCredId'];
 
-const cloud={ sb:null, user:null, attivo:false, pronto:false, timer:null, retry:null, inCorso:false, allineando:null, gen:0, errore:'' };
+const cloud={ copie:null, sb:null, user:null, attivo:false, pronto:false, timer:null, retry:null, inCorso:false, allineando:null, gen:0, errore:'' };
 
 function datiPerCloud(){
   const d={...state};
@@ -1547,12 +1563,16 @@ async function avviaCloud(){
   cloud.pronto=true;
   renderCloudStato();
   if(state._dirty && cloud.user) programmaInvioCloud();
+  copiaGiornaliera();
 }
 
 /** Confronta il cloud con questo dispositivo e decide chi ha i dati giusti. */
 function allineaCloud(){
   if(!cloud.sb||!cloud.user) return Promise.resolve();
-  if(!cloud.allineando) cloud.allineando=_allinea().finally(()=>{ cloud.allineando=null; });
+  if(!cloud.allineando) cloud.allineando=_allinea().finally(()=>{
+    cloud.allineando=null;
+    if(cloud.pronto) setTimeout(copiaGiornaliera,500);     // dopo ogni allineamento, se oggi manca la copia
+  });
   return cloud.allineando;
 }
 async function _allinea(){
@@ -1710,6 +1730,7 @@ function renderCloudModal(){
     document.getElementById('cloud-info').innerHTML=
       `<div>Account: <b class="hide-val">${esc(cloud.user.email||'')}</b></div>
        <div style="color:var(--text2)">Ultimo salvataggio: ${esc(t)}</div>
+       <div style="color:var(--text2)">Copie di sicurezza: ${cloud.copie==='ok'?'attive':cloud.copie==='manca'?'<span style="color:var(--orange,#f59e0b)">da attivare su Supabase</span>':'—'}</div>
        ${cloud.errore?`<div style="color:var(--red);font-size:12px;margin-top:6px">${esc(cloud.errore)}</div>`:''}`;
   }
 }
@@ -1733,6 +1754,87 @@ async function sincronizzaOraCloud(){
   if(state._dirty) await inviaCloud(false);
   renderCloudModal();
   if(!cloud.errore) toast('Sincronizzato','ok');
+}
+
+// ── COPIE DI SICUREZZA SUL CLOUD ──────────────────────────────
+const COPIE_MAX=30, COPIA_OGNI=20*3600e3;
+function tabellaMancante(e){ return /does not exist|schema cache|PGRST205|42P01/i.test(String((e&&(e.message||e.code))||e)); }
+
+async function creaCopiaCloud(motivo){
+  if(!cloud.sb||!cloud.user||vuotoLocale()) return false;
+  try{
+    const d=datiPerCloud();
+    const { error } = await cloud.sb.from('patrimonio_copie')
+      .insert({ user_id:cloud.user.id, data:d, movimenti:(d.transactions||[]).length, motivo });
+    if(error) throw error;
+    cloud.copie='ok';
+    try{ localStorage.setItem('patrimonio_ultima_copia',String(Date.now())); }catch(e){}
+    potaCopie();
+    return true;
+  }catch(e){ cloud.copie=tabellaMancante(e)?'manca':'errore'; return false; }
+}
+async function potaCopie(){
+  try{
+    const { data } = await cloud.sb.from('patrimonio_copie').select('id')
+      .eq('user_id',cloud.user.id).order('created_at',{ascending:false}).range(COPIE_MAX,COPIE_MAX+200);
+    if(data && data.length) await cloud.sb.from('patrimonio_copie').delete().in('id',data.map(r=>r.id));
+  }catch(e){}
+}
+/** Una copia al giorno, fatta dal primo dispositivo che si apre. */
+async function copiaGiornaliera(){
+  if(!cloud.sb||!cloud.user||!cloud.pronto||vuotoLocale()) return;
+  let ult=0; try{ ult=+localStorage.getItem('patrimonio_ultima_copia')||0; }catch(e){}
+  if(Date.now()-ult < COPIA_OGNI) return;
+  try{
+    const { data, error } = await cloud.sb.from('patrimonio_copie').select('created_at')
+      .eq('user_id',cloud.user.id).order('created_at',{ascending:false}).limit(1);
+    if(error) throw error;
+    const ultima=data&&data[0]?Date.parse(data[0].created_at):0;
+    if(Date.now()-ultima < COPIA_OGNI){
+      cloud.copie='ok';
+      try{ localStorage.setItem('patrimonio_ultima_copia',String(ultima)); }catch(e){}
+      return;
+    }
+    await creaCopiaCloud('automatica');
+  }catch(e){ cloud.copie=tabellaMancante(e)?'manca':'errore'; }
+}
+
+async function renderCopie(){
+  const box=document.getElementById('copie-list'); if(!box) return;
+  if(!cloud.user){ box.innerHTML='<div style="font-size:13px;color:var(--text2)">Accedi al cloud per usare le copie.</div>'; return; }
+  box.innerHTML='<div style="font-size:13px;color:var(--text2)">Carico…</div>';
+  const { data, error } = await cloud.sb.from('patrimonio_copie').select('id,created_at,movimenti,motivo')
+    .eq('user_id',cloud.user.id).order('created_at',{ascending:false}).limit(COPIE_MAX);
+  if(error){
+    box.innerHTML='<div style="font-size:13px;color:var(--red);line-height:1.6">'+(tabellaMancante(error)
+      ?'Le copie non sono ancora attive: manca la tabella su Supabase.':'Non riesco a leggere le copie: '+esc(error.message||''))+'</div>';
+    return;
+  }
+  cloud.copie='ok';
+  if(!data.length){ box.innerHTML='<div style="font-size:13px;color:var(--text2)">Ancora nessuna copia: la prima si crea in automatico oggi.</div>'; return; }
+  box.innerHTML=data.map(c=>`
+    <div style="display:flex;align-items:center;gap:10px;padding:10px 12px;background:var(--bg3);border-radius:var(--radius-sm);margin-bottom:6px">
+      <div style="flex:1;min-width:0">
+        <div style="font-size:14px;font-weight:600">${esc(fmtQuando(c.created_at))}</div>
+        <div style="font-size:12px;color:var(--text3)">${(c.movimenti||0).toLocaleString('it-IT')} movimenti · ${esc(c.motivo||'')}</div>
+      </div>
+      <button onclick="ripristinaCopia('${esc(String(c.id))}')" style="padding:8px 12px;border-radius:8px;border:1px solid var(--border);background:var(--bg2);color:var(--text);font-family:inherit;font-size:13px;cursor:pointer">Ripristina</button>
+    </div>`).join('');
+}
+async function creaCopiaOra(){
+  if(!cloud.user){ toast('Accedi prima al cloud','err'); return; }
+  const ok=await creaCopiaCloud('manuale');
+  toast(ok?'Copia creata':cloud.copie==='manca'?'Manca la tabella delle copie su Supabase':'Copia non riuscita',ok?'ok':'err');
+  renderCopie();
+}
+async function ripristinaCopia(id){
+  const { data:c, error } = await cloud.sb.from('patrimonio_copie').select('data,created_at').eq('id',id).maybeSingle();
+  if(error||!c||!backupValido(c.data)){ toast('Copia non leggibile','err'); return; }
+  if(!confirm('Ripristinare questa copia?\n\n'+riassuntoDati(c.data,fmtQuando(c.created_at))+'\n\n'+avvisoSostituzione())) return;
+  await creaCopiaCloud('prima del ripristino');
+  applicaDati(c.data);
+  closeModal('copieModal'); closeModal('cloudModal');
+  toast('Copia ripristinata','ok');
 }
 
 // ── PATRIMONIO STORICO ────────────────────────────────────────
@@ -1784,6 +1886,7 @@ function openModal(id){
   if(id==='contoModal' && !editingContoId) initContoModal();
   if(id==='apiKeyModal') document.getElementById('anthropic-api-key').value=state.anthropicKey||'';
   if(id==='cloudModal') renderCloudModal();
+  if(id==='copieModal') renderCopie();
   if(id==='obiettivoModal' && !editingObId) initObiettivoModal();
 }
 function closeModal(id){document.getElementById(id).classList.remove('open');}
@@ -3195,13 +3298,13 @@ function scheduleSync(){
 }
 
 // ── TOAST ─────────────────────────────────────────────────────
-function toast(msg, kind){
+function toast(msg, kind, durata){
   const host=document.getElementById('toast-host'); if(!host) return;
   const el=document.createElement('div');
   el.className='toast '+(kind||'');
   el.innerHTML=(kind==='ok'?'<span>✅</span>':kind==='err'?'<span>⚠️</span>':'')+'<span>'+esc(msg)+'</span>';
   host.appendChild(el);
-  setTimeout(()=>{el.classList.add('out');setTimeout(()=>el.remove(),200);},2600);
+  setTimeout(()=>{el.classList.add('out');setTimeout(()=>el.remove(),200);},durata||2600);
   if(navigator.vibrate) try{navigator.vibrate(kind==='err'?[12,40,12]:8);}catch(e){}
 }
 
@@ -4325,6 +4428,7 @@ function ddDelete(){const id=detailDebtId;closeModal('debtDetailModal');setTimeo
 // ── SETTINGS ─────────────────────────────────────────────────
 function renderSettings(){
   syncCategories();
+  renderBackupStato();
   const cc=document.getElementById('cat-count-label');
   if(cc) cc.textContent=CATEGORIES.length+' categorie';
   const tc=document.getElementById('tag-count-label');
@@ -4466,26 +4570,81 @@ function exportPDF(){
 }
 
 // ── JSON IMPORT/EXPORT ────────────────────────────────────────
-function exportJSON(){const copia={...state};delete copia._dirty;delete copia._cloudAt;const blob=new Blob([JSON.stringify(copia,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='patrimonio_backup_'+new Date().toISOString().split('T')[0]+'.json';a.click();URL.revokeObjectURL(url);}
+function exportJSON(){state.ultimoBackup=new Date().toISOString();saveState();renderBackupStato();const copia={...state,_esportatoIl:state.ultimoBackup};delete copia._dirty;delete copia._cloudAt;const blob=new Blob([JSON.stringify(copia,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='patrimonio_backup_'+new Date().toISOString().split('T')[0]+'.json';a.click();URL.revokeObjectURL(url);}
 function importData(){document.getElementById('import-file').click();}
 function handleImport(e){
   const file=e.target.files[0];if(!file)return;
   const reader=new FileReader();
-  reader.onload=ev=>{
-    try{
-      const imp=JSON.parse(ev.target.result);
-      if(confirm('Sovrascrivere tutti i dati con il backup importato?')){
-        // Mantieni la chiave API locale — non viene esportata per sicurezza
-        const savedKey=state.anthropicKey;
-        delete imp._dirty; delete imp._cloudAt;
-        state={...state,...imp};
-        if(!state.anthropicKey) state.anthropicKey=savedKey;
-        syncCategories();migrateTags();
-        saveState();renderAll();toast('Backup ripristinato','ok');
-      }
-    }catch{toast('File non valido o corrotto','err');}
+  reader.onload=async ev=>{
+    let imp;
+    try{ imp=JSON.parse(ev.target.result); }catch{ toast('File non valido o corrotto','err'); return; }
+    if(!backupValido(imp)){ toast('Questo file non è un backup di Patrimonio','err'); return; }
+    const dalNome=(file.name.match(/\d{4}-\d{2}-\d{2}/)||[''])[0];
+    const quando=imp._esportatoIl?fmtQuando(imp._esportatoIl)
+      :dalNome?new Date(dalNome+'T12:00').toLocaleDateString('it-IT',{day:'numeric',month:'short',year:'numeric'}):'';
+    if(!confirm('Ripristinare questo backup?\n\n'+riassuntoDati(imp,quando)+'\n\n'+avvisoSostituzione())) return;
+    if(cloud.user) await creaCopiaCloud('prima del ripristino');
+    applicaDati(imp);
+    toast('Backup ripristinato','ok');
   };
   reader.readAsText(file);e.target.value='';
+}
+
+// ── BACKUP: controlli e ripristino ───────────────────────────
+const LISTE_DATI=['transactions','investments','conti','debiti','trasferimenti','obiettivi','patrimonioStorico','tags'];
+function backupValido(d){
+  return !!d && typeof d==='object' && !Array.isArray(d) && Array.isArray(d.transactions)
+    && (Array.isArray(d.conti)||Array.isArray(d.categorie));
+}
+function fmtQuando(iso){
+  const d=new Date(iso); if(isNaN(d)) return '';
+  return d.toLocaleString('it-IT',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
+}
+function riassuntoDati(d,quando){
+  const tx=d.transactions||[];
+  const ultima=tx.map(t=>t.date||'').sort().pop();
+  const n=x=>(x||[]).length.toLocaleString('it-IT');
+  const righe=[
+    '• '+n(tx)+' movimenti'+(ultima?' (l\'ultimo del '+new Date(ultima+'T12:00').toLocaleDateString('it-IT',{day:'numeric',month:'short',year:'numeric'})+')':''),
+    '• '+n(d.conti)+' conti, '+n(d.investments)+' investimenti, '+n(d.debiti)+' crediti/debiti'];
+  if(quando) righe.push('• Salvato il '+quando);
+  return righe.join('\n');
+}
+function avvisoSostituzione(){
+  return 'Sostituisce tutti i dati attuali'+(cloud.user?' anche sul cloud e su tutti i dispositivi collegati. Prima salvo una copia di quelli attuali tra le copie di sicurezza.':'.');
+}
+/** Sostituisce i dati con quelli di un backup o di una copia, tenendo le impostazioni di questo dispositivo. */
+function applicaDati(imp){
+  try{ localStorage.setItem('patrimonio_v3_prima_del_ripristino',localStorage.getItem('patrimonio_v3')||''); }catch(e){}
+  const locali={}; SOLO_LOCALI.forEach(k=>{ if(k in state) locali[k]=state[k]; });
+  const chiave=state.anthropicKey, ultimoBk=state.ultimoBackup;
+  const pulito={...imp}; SOLO_LOCALI.forEach(k=>delete pulito[k]); delete pulito._esportatoIl;
+  state={...state,...pulito,...locali};
+  LISTE_DATI.forEach(k=>{ if(!Array.isArray(pulito[k])) state[k]=[]; });
+  if(!state.anthropicKey) state.anthropicKey=chiave;
+  if(ultimoBk && (!state.ultimoBackup || ultimoBk>state.ultimoBackup)) state.ultimoBackup=ultimoBk;
+  syncCategories(); migrateTags();
+  saveState(); renderAll(); renderBackupStato();
+}
+
+/** "Ultimo backup" nelle Impostazioni + promemoria se è passato più di un mese. */
+function giorniDaBackup(){
+  return state.ultimoBackup ? Math.floor((Date.now()-Date.parse(state.ultimoBackup))/864e5) : null;
+}
+function renderBackupStato(){
+  const el=document.getElementById('backup-status'); if(!el) return;
+  const g=giorniDaBackup();
+  el.textContent = g===null ? 'Mai fatto da questa versione' : 'Ultimo: '+(g===0?'oggi':g===1?'ieri':g+' giorni fa');
+  el.style.color = (g===null||g>30) ? 'var(--orange,#f59e0b)' : '';
+}
+function promemoriaBackup(){
+  if(vuotoLocale()) return;
+  const g=giorniDaBackup();
+  if(g!==null && g<=30) return;
+  let ult=0; try{ ult=+localStorage.getItem('patrimonio_promemoria_backup')||0; }catch(e){}
+  if(Date.now()-ult < 7*864e5) return;                       // al massimo una volta a settimana
+  try{ localStorage.setItem('patrimonio_promemoria_backup',String(Date.now())); }catch(e){}
+  toast(g===null?'Fai un backup JSON da Impostazioni → Dati':'Ultimo backup '+g+' giorni fa: fanne uno da Impostazioni → Dati','',6000);
 }
 
 // ── IMPORT BUDGET E FINANZE ───────────────────────────────────
@@ -5172,6 +5331,7 @@ renderAll();
 refreshPricesSilent();
 startAutoRefresh();
 avviaCloud();
+setTimeout(promemoriaBackup,4000);
 </script>
 </body>
 </html>
