@@ -657,7 +657,7 @@ select.form-input{cursor:pointer}
 
   <div class="section" style="padding-bottom:24px">
     <div style="text-align:center;font-size:12px;color:var(--text3);line-height:1.7">
-      Patrimonio v9.4<br>
+      Patrimonio v9.5<br>
       <span id="foot-storage">I dati sono salvati solo su questo dispositivo</span>
     </div>
   </div>
@@ -1110,6 +1110,10 @@ select.form-input{cursor:pointer}
       <label class="form-label" id="ask-label"></label>
       <input type="text" class="form-input" id="ask-input" onkeydown="if(event.key==='Enter')askConfirm()">
     </div>
+    <div class="form-group" id="ask-tipo" style="display:none">
+      <label class="form-label">TIPO</label>
+      <div class="tag-picker" id="ask-tipo-chips"></div>
+    </div>
     <button class="btn-primary" onclick="askConfirm()">Conferma</button>
     <button class="btn-secondary" onclick="askCancel()">Annulla</button>
   </div>
@@ -1190,13 +1194,15 @@ select.form-input{cursor:pointer}
   <div class="modal">
     <div class="modal-handle"></div>
     <div class="modal-title">Gestisci tag</div>
+    <p style="font-size:12px;color:var(--text3);margin-bottom:6px;line-height:1.6">Scegli il tipo di ogni tag: <b>Persona</b>, <b>Viaggio</b> o <b>Altro</b>. In «Dividi a metà» compaiono solo le persone.</p>
     <div id="tag-mgr-list" style="margin-bottom:16px"></div>
     <div class="form-group">
       <label class="form-label">NUOVO TAG</label>
       <div style="display:flex;gap:8px">
-        <input type="text" class="form-input" id="new-tag-input" placeholder="es. Cracovia, Natale..." style="flex:1">
+        <input type="text" class="form-input" id="new-tag-input" placeholder="es. Laura, Lanzarote…" style="flex:1">
         <button class="btn-primary" style="width:auto;padding:0 18px;margin-top:0" onclick="addTagFromMgr()">+</button>
       </div>
+      <div class="tag-picker" id="new-tag-tipo" style="margin-top:10px"></div>
     </div>
     <button class="btn-secondary" onclick="closeModal('tagMgrModal')">Chiudi</button>
   </div>
@@ -2016,7 +2022,7 @@ function renderMetaPicker(){
   const visibile = selectedType==='uscita' && !CAT_PRESTITO.has(selectedCat);
   g.style.display=visibile?'':'none';
   if(!visibile){ selectedMeta=null; return; }
-  document.getElementById('add-meta-picker').innerHTML=chipsMeta(selectedMeta,'scegliMeta');
+  document.getElementById('add-meta-picker').innerHTML=chipsMeta(selectedMeta,'scegliMeta','nuovaPersonaMeta');
   const info=document.getElementById('add-meta-info');
   const imp=parseFloat(document.getElementById('add-amount').value);
   if(selectedMeta){
@@ -2445,14 +2451,16 @@ function dividiAMeta(importo, tags, persona){
     { c:loro, tags:[...new Set([...mie, persona])] }
   ];
 }
-function chipsMeta(scelto, onPick){
-  const tags=allTags();
-  if(!tags.length) return '<div style="font-size:12px;color:var(--text3)">Crea prima un tag per la persona (Impostazioni → Tag).</div>';
-  return `<button class="tag-chip${!scelto?' selected':''}" onclick="${onPick}(null)">No</button>`
-    + tags.map(t=>{
+function chipsMeta(scelto, onPick, onNuova){
+  const persone=tagPersone();
+  let html=`<button class="tag-chip${!scelto?' selected':''}" onclick="${onPick}(null)">No</button>`
+    + persone.map(t=>{
         const on=scelto===t, q=esc(t).replace(/'/g,"\\'");
-        return `<button class="tag-chip${on?' selected':''}" onclick="${onPick}('${q}')">${on?'✓':'½'} ${esc(t)}</button>`;
-      }).join('');
+        return `<button class="tag-chip${on?' selected':''}" onclick="${onPick}('${q}')">${on?'✓ ':''}${esc(t)}</button>`;
+      }).join('')
+    + `<button class="tag-chip new" onclick="${onNuova}()">+ Nuova persona</button>`;
+  if(!persone.length) html+='<div style="width:100%;font-size:12px;color:var(--text3);margin-top:4px;line-height:1.5">Nessuna persona: segna i tag delle persone in Impostazioni → Tag, oppure creane una qui.</div>';
+  return html;
 }
 
 // ── EDITOR SCONTRINO ──────────────────────────────────────────
@@ -2514,7 +2522,7 @@ function renderSplitEditor(){
   tagWrap.innerHTML=`<button class="tag-chip${!splitData.tags.length?' selected':''}" onclick="splitClearTags()">Nessuno</button>`
     + tags.map(t=>{
         const on=splitData.tags.includes(t);
-        return `<button class="tag-chip${on?' selected':''}" onclick="splitToggleTag('${esc(t).replace(/'/g,"\\'")}')">${on?'✓':'🔖'} ${esc(t)}</button>`;
+        return `<button class="tag-chip${on?' selected':''}" onclick="splitToggleTag('${esc(t).replace(/'/g,"\\'")}')">${on?'✓':icoTag(t)} ${esc(t)}</button>`;
       }).join('');
 
   verificaQuadratura();
@@ -2652,7 +2660,7 @@ function renderArtTagPicker(){
     + `<button class="tag-chip${propri&&!propri.length?' selected':''}" onclick="artTagNessuno()">Nessuno</button>`
     + allTags().map(t=>{
         const on=!!propri&&propri.includes(t);
-        return `<button class="tag-chip${on?' selected':''}" onclick="artToggleTag('${esc(t).replace(/'/g,"\\'")}')">${on?'✓':'🔖'} ${esc(t)}</button>`;
+        return `<button class="tag-chip${on?' selected':''}" onclick="artToggleTag('${esc(t).replace(/'/g,"\\'")}')">${on?'✓':icoTag(t)} ${esc(t)}</button>`;
       }).join('');
 }
 function artTagEredita(){ splitData.articoli[artInModifica].tags=null; renderArtTagPicker(); }
@@ -2667,7 +2675,7 @@ function artToggleTag(t){
 function renderArtMetaPicker(){
   const i=artInModifica; if(i===null) return;
   const a=splitData.articoli[i];
-  document.getElementById('split-art-meta-picker').innerHTML=chipsMeta(a.metaCon||null,'artScegliMeta');
+  document.getElementById('split-art-meta-picker').innerHTML=chipsMeta(a.metaCon||null,'artScegliMeta','nuovaPersonaArt');
   const info=document.getElementById('split-art-meta-info');
   if(a.metaCon && cent(a.prezzo)>0){
     const [mia,loro]=dividiAMeta(a.prezzo,[],a.metaCon);
@@ -3397,6 +3405,7 @@ function toast(msg, kind, durata){
 function askText(title, label, initial, placeholder){
   return new Promise(res=>{
     askResolve=res;
+    document.getElementById('ask-tipo').style.display='none';
     document.getElementById('ask-title').textContent=title;
     document.getElementById('ask-label').textContent=label||'';
     const inp=document.getElementById('ask-input');
@@ -3565,21 +3574,81 @@ function allTags(){
   return [...new Set([...(state.tags||[]),...fromTx])].sort((a,b)=>a.localeCompare(b,'it'));
 }
 
+// ── TIPI DI TAG ───────────────────────────────────────────────
+// Ogni tag è una Persona, un Viaggio o Altro (default). In «Dividi a metà»
+// compaiono solo le persone. Il tipo è salvato in state.tagTipi {nome: tipo}.
+const TIPI_TAG=[
+  {id:'persona', nome:'Persone', uno:'Persona', ico:'👤'},
+  {id:'viaggio', nome:'Viaggi',  uno:'Viaggio', ico:'✈️'},
+  {id:'altro',   nome:'Altri',   uno:'Altro',   ico:'🔖'}
+];
+function tipoTag(t){ const v=(state.tagTipi||{})[t]; return (v==='persona'||v==='viaggio')?v:'altro'; }
+function impostaTipo(t,tipo){
+  if(!state.tagTipi) state.tagTipi={};
+  if(tipo==='persona'||tipo==='viaggio') state.tagTipi[t]=tipo; else delete state.tagTipi[t];
+}
+function icoTag(t){ return (TIPI_TAG.find(x=>x.id===tipoTag(t))||TIPI_TAG[2]).ico; }
+function tagPersone(){ return allTags().filter(t=>tipoTag(t)==='persona'); }
+function cambiaTipoTag(t,tipo){ impostaTipo(t,tipo); saveState(); renderTagMgr(); }
+function chipsTipo(scelto, onPick){
+  return TIPI_TAG.map(tp=>`<button class="tag-chip${scelto===tp.id?' selected':''}" onclick="${onPick}('${tp.id}')">${scelto===tp.id?'✓':tp.ico} ${tp.uno}</button>`).join('');
+}
+// Nuovo tag dalla gestione tag
+let nuovoTagTipo='altro';
+function scegliTipoNuovo(tipo){ nuovoTagTipo=tipo; renderTipoNuovo(); }
+function renderTipoNuovo(){ const el=document.getElementById('new-tag-tipo'); if(el) el.innerHTML=chipsTipo(nuovoTagTipo,'scegliTipoNuovo'); }
+// Nuovo tag dal modulo di una transazione: nome + tipo nella stessa finestra
+let askTipo='altro';
+function scegliAskTipo(tipo){ askTipo=tipo; renderAskTipo(); }
+function renderAskTipo(){
+  const el=document.getElementById('ask-tipo-chips'); if(el) el.innerHTML=chipsTipo(askTipo,'scegliAskTipo');
+}
+async function askNuovoTag(){
+  askTipo='altro';
+  const attesa=askText('Nuovo tag','NOME','','es. Laura, Lanzarote…');
+  document.getElementById('ask-tipo').style.display='block'; renderAskTipo();
+  const v=await attesa;
+  return v?{nome:v,tipo:askTipo}:null;
+}
+/** Crea una persona direttamente da «Dividi a metà» */
+async function creaPersona(){
+  const v=await askText('Nuova persona','NOME','','es. Laura');
+  if(!v) return null;
+  if(!state.tags) state.tags=[];
+  if(!allTags().includes(v)) state.tags.push(v);
+  impostaTipo(v,'persona');
+  saveState();
+  return v;
+}
+async function nuovaPersonaMeta(){ const v=await creaPersona(); if(v){ selectedMeta=v; renderTagPicker(); renderMetaPicker(); } }
+async function nuovaPersonaArt(){ const v=await creaPersona(); if(v){ splitData.articoli[artInModifica].metaCon=v; renderArtTagPicker(); renderArtMetaPicker(); } }
+
 function renderTagMgr(){
+  renderTipoNuovo();
   const el=document.getElementById('tag-mgr-list'); if(!el) return;
   const tags=allTags();
   if(!tags.length){el.innerHTML='<div class="empty" style="padding:20px"><div class="empty-sub">Nessun tag. Creane uno qui sotto.</div></div>';return;}
-  el.innerHTML=tags.map(t=>{
+  const riga=t=>{
+    const q=esc(t).replace(/'/g,"\\'");
     const n=state.transactions.filter(x=>txTags(x).includes(t)).length;
     const tot=state.transactions.filter(x=>txTags(x).includes(t)&&x.type==='uscita').reduce((s,x)=>s+x.amount,0);
+    const tp=tipoTag(t);
     return `<div class="mgr-row">
-      <div class="mgr-swatch" style="background:rgba(99,102,241,.2);color:#c7d2fe">🔖</div>
-      <div class="mgr-name">${esc(t)}<div class="mgr-count">${n} transazion${n===1?'e':'i'}${tot>0?' · <span class="hide-val">€'+fmt(tot)+'</span>':''}</div></div>
-      <div class="mgr-actions">
-        <button class="action-btn" onclick="renameTag('${esc(t).replace(/'/g,"\\'")}')">✏️</button>
-        <button class="action-btn red" onclick="deleteTag('${esc(t).replace(/'/g,"\\'")}')">✕</button>
+      <div class="mgr-name" style="min-width:0">${esc(t)}<div class="mgr-count">${n} transazion${n===1?'e':'i'}${tot>0?' · <span class="hide-val">€'+fmt(tot)+'</span>':''}</div></div>
+      <div class="mgr-actions" style="align-items:center">
+        <select aria-label="Tipo di tag" onchange="cambiaTipoTag('${q}',this.value)"
+          style="background:var(--bg3);border:1px solid var(--border);border-radius:8px;color:var(--text);font-family:inherit;font-size:13px;padding:7px 6px">
+          ${TIPI_TAG.map(x=>`<option value="${x.id}"${x.id===tp?' selected':''}>${x.ico} ${x.uno}</option>`).join('')}
+        </select>
+        <button class="action-btn" onclick="renameTag('${q}')">✏️</button>
+        <button class="action-btn red" onclick="deleteTag('${q}')">✕</button>
       </div>
     </div>`;
+  };
+  el.innerHTML=TIPI_TAG.map(tp=>{
+    const lista=tags.filter(t=>tipoTag(t)===tp.id);
+    if(!lista.length) return '';
+    return `<div class="section-title" style="padding:16px 0 2px">${tp.ico} ${tp.nome} · ${lista.length}</div>`+lista.map(riga).join('');
   }).join('');
 }
 
@@ -3590,6 +3659,7 @@ function addTagFromMgr(){
   if(allTags().includes(v)) return toast('Questo tag esiste già','err');
   if(!state.tags) state.tags=[];
   state.tags.push(v);
+  impostaTipo(v,nuovoTagTipo); nuovoTagTipo='altro';
   inp.value='';
   saveState();renderTagMgr();renderAll();
 }
@@ -3601,15 +3671,17 @@ async function renameTag(old){
   state.transactions.forEach(t=>{const a=txTags(t);if(a.includes(old)){const na=[...new Set(a.map(x=>x===old?v:x))];t.tag=na.length?na:null;}});
   state.tags=(state.tags||[]).map(t=>t===old?v:t);
   if(!state.tags.includes(v)) state.tags.push(v);
+  const tipo=tipoTag(old); impostaTipo(old,'altro'); impostaTipo(v,tipo);
   saveState();renderTagMgr();renderAll();
 }
 
 function deleteTag(t){
-  const n=state.transactions.filter(x=>x.tag===t).length;
+  const n=state.transactions.filter(x=>txTags(x).includes(t)).length;
   const msg=n>0?`Il tag verrà rimosso da ${n} transazion${n===1?'e':'i'}. Le transazioni restano. Continuare?`:'Eliminare questo tag?';
   if(!confirm(msg)) return;
   state.transactions.forEach(x=>{const a=txTags(x);if(a.includes(t)){const na=a.filter(y=>y!==t);x.tag=na.length?na:null;}});
   state.tags=(state.tags||[]).filter(x=>x!==t);
+  impostaTipo(t,'altro');
   saveState();renderTagMgr();renderAll();
 }
 
@@ -3622,7 +3694,7 @@ function renderTagPicker(){
   let html=`<button class="tag-chip${!selectedTags.length?' selected':''}" onclick="clearTags(this)">Nessuno</button>`;
   html+=tags.map(t=>{
     const on=selectedTags.includes(t);
-    return `<button class="tag-chip${on?' selected':''}" onclick="toggleTag('${esc(t).replace(/'/g,"\\'")}')">${on?'✓':'🔖'} ${esc(t)}</button>`;
+    return `<button class="tag-chip${on?' selected':''}" onclick="toggleTag('${esc(t).replace(/'/g,"\\'")}')">${on?'✓':icoTag(t)} ${esc(t)}</button>`;
   }).join('');
   html+=`<button class="tag-chip new" onclick="createTagInline()">+ Nuovo</button>`;
   el.innerHTML=html;
@@ -3638,13 +3710,14 @@ function clearTags(){
   renderTagPicker();
 }
 async function createTagInline(){
-  const v=await askText('Nuovo tag','NOME','','es. Cracovia, Natale...');
-  if(!v) return;
-  const t=v;
+  const r=await askNuovoTag();
+  if(!r) return;
+  const t=r.nome;
   if(!state.tags) state.tags=[];
   if(!allTags().includes(t)) state.tags.push(t);
+  impostaTipo(t,r.tipo);
   if(!selectedTags.includes(t)) selectedTags.push(t);
-  saveState();renderTagPicker();
+  saveState();renderTagPicker();renderMetaPicker();
 }
 
 // ── PERIOD MODAL ──────────────────────────────────────────────
@@ -3802,6 +3875,10 @@ function txTags(t){
 // Migra tutte le transazioni al formato array (una tantum)
 function migrateTags(){
   let changed=false;
+  if(Array.isArray(state.tagPersone)){
+    state.tagPersone.forEach(t=>impostaTipo(t,'persona'));
+    delete state.tagPersone; changed=true;
+  }
   state.transactions.forEach(t=>{
     if(!Array.isArray(t.tag)){
       const arr=txTags(t);
