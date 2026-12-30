@@ -657,7 +657,7 @@ select.form-input{cursor:pointer}
 
   <div class="section" style="padding-bottom:24px">
     <div style="text-align:center;font-size:12px;color:var(--text3);line-height:1.7">
-      Patrimonio v9.5<br>
+      Patrimonio v9.6<br>
       <span id="foot-storage">I dati sono salvati solo su questo dispositivo</span>
     </div>
   </div>
@@ -789,8 +789,8 @@ select.form-input{cursor:pointer}
     <div class="modal-title">Categoria</div>
     <p style="font-size:13px;color:var(--text2);margin-bottom:16px" id="split-cat-titolo"></p>
     <div class="cat-pills" id="split-cat-grid"></div>
-    <div class="section-title" style="padding:18px 0 8px">Tag di questa voce</div>
-    <p style="font-size:12px;color:var(--text3);margin-bottom:10px">Per attribuire solo la parte di qualcun altro. Se non tocchi nulla vale il tag dello scontrino.</p>
+    <div class="section-title" style="padding:18px 0 8px">Tag in più per questo articolo</div>
+    <p style="font-size:12px;color:var(--text3);margin-bottom:10px;line-height:1.5" id="split-art-tag-nota"></p>
     <div class="tag-picker" id="split-art-tag-picker"></div>
     <div class="section-title" style="padding:18px 0 8px">Dividi a metà</div>
     <p style="font-size:12px;color:var(--text3);margin-bottom:10px">Metà resta tua, l'altra metà va sulla persona che scegli.</p>
@@ -2506,7 +2506,7 @@ function renderSplitEditor(){
         <input type="text" class="art-name" value="${esc(a.nome)}" placeholder="Nome articolo"
                oninput="aggiornaNomeArticolo(${i},this.value)" aria-label="Nome articolo">
         <button class="art-cat" onclick="cambiaCategoriaArticolo(${i})">${c?esc(c.label.replace(/^\S+\s/,'')):'Scegli categoria'}${
-          Array.isArray(a.tags) ? ' · '+(a.tags.length?esc(a.tags.join(', ')):'senza tag') : ''}${
+          Array.isArray(a.tags)&&a.tags.length ? ' · '+esc(a.tags.join(', ')) : ''}${
           a.metaCon ? ' · ½ con '+esc(a.metaCon) : ''}
           <svg class="art-chev"><use href="#i-chevron"/></svg></button>
       </span>
@@ -2654,12 +2654,17 @@ function scegliCategoriaArticolo(id){
 function renderArtTagPicker(){
   const i=artInModifica; if(i===null) return;
   const a=splitData.articoli[i];
-  const propri=Array.isArray(a.tags)?a.tags:null;
+  const propri=Array.isArray(a.tags)?a.tags:[];
+  const scontrino=splitData.tags||[];
+  document.getElementById('split-art-tag-nota').textContent = scontrino.length
+    ? `${scontrino.join(', ')} ${scontrino.length===1?'vale':'valgono'} già per tutti gli articoli dello scontrino. Qui aggiungi solo i tag di questo articolo.`
+    : 'Qui aggiungi i tag di questo articolo. I tag scelti in fondo allo scontrino valgono per tutti gli articoli.';
   const wrap=document.getElementById('split-art-tag-picker');
-  wrap.innerHTML=`<button class="tag-chip${propri===null?' selected':''}" onclick="artTagEredita()">Come lo scontrino</button>`
-    + `<button class="tag-chip${propri&&!propri.length?' selected':''}" onclick="artTagNessuno()">Nessuno</button>`
+  wrap.innerHTML=`<button class="tag-chip${!propri.length?' selected':''}" onclick="artTagNessuno()">Nessuno in più</button>`
     + allTags().map(t=>{
-        const on=!!propri&&propri.includes(t);
+        if(scontrino.includes(t))
+          return `<button class="tag-chip selected" style="opacity:.55;cursor:default" disabled title="Tag dello scontrino">✓ ${esc(t)}</button>`;
+        const on=propri.includes(t);
         return `<button class="tag-chip${on?' selected':''}" onclick="artToggleTag('${esc(t).replace(/'/g,"\\'")}')">${on?'✓':icoTag(t)} ${esc(t)}</button>`;
       }).join('');
 }
@@ -2688,7 +2693,7 @@ function artScegliMeta(t){
 }
 /** Tag che finiranno davvero sulla transazione di questo articolo */
 function tagEffettivi(a){
-  return Array.isArray(a.tags) ? a.tags : splitData.tags;
+  return [...new Set([...(splitData.tags||[]), ...(Array.isArray(a.tags)?a.tags:[])])];
 }
 
 function splitToggleTag(t){
