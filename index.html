@@ -657,7 +657,7 @@ select.form-input{cursor:pointer}
 
   <div class="section" style="padding-bottom:24px">
     <div style="text-align:center;font-size:12px;color:var(--text3);line-height:1.7">
-      Patrimonio v9.3<br>
+      Patrimonio v9.4<br>
       <span id="foot-storage">I dati sono salvati solo su questo dispositivo</span>
     </div>
   </div>
@@ -708,7 +708,7 @@ select.form-input{cursor:pointer}
         <span>✨</span> Compila con AI da immagine
       </button>
     </div>
-    <div class="form-group"><label class="form-label">IMPORTO (€)</label><input type="number" class="form-input" id="add-amount" placeholder="0.00" step="0.01" inputmode="decimal"></div>
+    <div class="form-group"><label class="form-label">IMPORTO (€)</label><input type="number" class="form-input" id="add-amount" placeholder="0.00" step="0.01" inputmode="decimal" oninput="renderMetaPicker()"></div>
     <div class="form-group"><label class="form-label">DESCRIZIONE</label><input type="text" class="form-input" id="add-desc" placeholder="es. Supermercato, Stipendio..."></div>
     <div class="form-group"><label class="form-label">CATEGORIA</label><div class="cat-pills" id="add-cat-pills"></div></div>
     <div class="form-group"><label class="form-label">CONTO</label><select class="form-input" id="add-conto"><option value="">Nessun conto</option></select></div>
@@ -716,6 +716,11 @@ select.form-input{cursor:pointer}
       <label class="form-label">TAG <span class="no-data-badge">puoi sceglierne più di uno</span></label>
       <div class="tag-picker" id="add-tag-picker"></div>
       <input type="hidden" id="add-tag">
+    </div>
+    <div class="form-group" id="add-meta-group">
+      <label class="form-label">DIVIDI A METÀ <span class="no-data-badge">facoltativo</span></label>
+      <div class="tag-picker" id="add-meta-picker"></div>
+      <div id="add-meta-info" style="font-size:12px;color:var(--text3);margin-top:8px;line-height:1.5"></div>
     </div>
     <div class="form-group"><label class="form-label">DATA</label><input type="date" class="form-input" id="add-date"></div>
     <button class="btn-primary" id="add-save-btn" onclick="saveTransaction()">Aggiungi</button>
@@ -787,6 +792,10 @@ select.form-input{cursor:pointer}
     <div class="section-title" style="padding:18px 0 8px">Tag di questa voce</div>
     <p style="font-size:12px;color:var(--text3);margin-bottom:10px">Per attribuire solo la parte di qualcun altro. Se non tocchi nulla vale il tag dello scontrino.</p>
     <div class="tag-picker" id="split-art-tag-picker"></div>
+    <div class="section-title" style="padding:18px 0 8px">Dividi a metà</div>
+    <p style="font-size:12px;color:var(--text3);margin-bottom:10px">Metà resta tua, l'altra metà va sulla persona che scegli.</p>
+    <div class="tag-picker" id="split-art-meta-picker"></div>
+    <div id="split-art-meta-info" style="font-size:12px;color:var(--text3);margin-top:8px"></div>
     <button class="btn-primary" onclick="closeModal('splitCatModal');renderSplitEditor()">Fatto</button>
   </div>
 </div>
@@ -1997,14 +2006,35 @@ function initAddModal(){
   cSel.innerHTML='<option value="">Nessun conto</option>'+contiAperti(tx?.contoId).map(c=>`<option value="${c.id}"${tx?.contoId===c.id?' selected':''}>${esc(c.name)} (€${fmt(c.saldo)})</option>`).join('');
   // Tag suggestions datalist
   renderTagPicker();
+  selectedMeta=null;
+  renderMetaPicker();
 }
 
-function selectCat(id,btn){selectedCat=id;document.querySelectorAll('#add-cat-pills .cat-pill').forEach(p=>p.classList.remove('selected'));btn.classList.add('selected');}
+/** "Dividi a metà": solo per le uscite normali (non per i prestiti) */
+function renderMetaPicker(){
+  const g=document.getElementById('add-meta-group'); if(!g) return;
+  const visibile = selectedType==='uscita' && !CAT_PRESTITO.has(selectedCat);
+  g.style.display=visibile?'':'none';
+  if(!visibile){ selectedMeta=null; return; }
+  document.getElementById('add-meta-picker').innerHTML=chipsMeta(selectedMeta,'scegliMeta');
+  const info=document.getElementById('add-meta-info');
+  const imp=parseFloat(document.getElementById('add-amount').value);
+  if(selectedMeta){
+    if(imp>0){
+      const [mia,loro]=dividiAMeta(imp,[],selectedMeta);
+      info.textContent=`Diventano due uscite: €${fmt(mia.c/100)} a te e €${fmt(loro.c/100)} con il tag ${selectedMeta}.`;
+    } else info.textContent=`Diventano due uscite: metà a te e metà con il tag ${selectedMeta}.`;
+  } else info.textContent='';
+}
+function scegliMeta(t){ selectedMeta=t||null; renderMetaPicker(); }
+
+function selectCat(id,btn){selectedCat=id;document.querySelectorAll('#add-cat-pills .cat-pill').forEach(p=>p.classList.remove('selected'));btn.classList.add('selected');renderMetaPicker();}
 function setType(t){
   selectedType=t;
   document.getElementById('type-uscita').classList.toggle('selected',t==='uscita');
   document.getElementById('type-entrata').classList.toggle('selected',t==='entrata');
   renderCatPills();
+  renderMetaPicker();
 }
 
 /** Mostra solo le categorie ammesse per il tipo selezionato */
@@ -2031,21 +2061,33 @@ function saveTransaction(){
   if(!amount||amount<=0)return toast('Inserisci un importo valido','err');
   if(!desc)return toast('Inserisci una descrizione','err');
 
+  // Divisione a metà: la stessa spesa diventa due voci (la tua e quella dell'altra persona)
+  const meta=(selectedType==='uscita' && selectedMeta && !CAT_PRESTITO.has(selectedCat))?selectedMeta:null;
+  if(meta && Math.round(amount*100)<2) return toast('Importo troppo piccolo da dividere','err');
+  const parti = meta
+    ? dividiAMeta(amount, tag, meta).map(p=>({amount:p.c/100, tag:p.tags.length?p.tags:null}))
+    : [{amount, tag}];
+
   if(editingTxId){
     const tx=state.transactions.find(t=>t.id===editingTxId);
     if(!tx)return;
     if(tx.contoId){const c=state.conti.find(c=>c.id===tx.contoId);if(c)c.saldo+=tx.type==='entrata'?-tx.amount:tx.amount;}
-    Object.assign(tx,{amount,desc,cat:selectedCat,type:selectedType,date,contoId,tag});
+    Object.assign(tx,{amount:parti[0].amount,desc,cat:selectedCat,type:selectedType,date,contoId,tag:parti[0].tag});
+    if(parti[1]) state.transactions.push({id:nextId(),amount:parti[1].amount,desc,cat:selectedCat,type:selectedType,date:date||tx.date,contoId,tag:parti[1].tag});
     if(contoId){const c=state.conti.find(c=>c.id===contoId);if(c)c.saldo+=selectedType==='entrata'?amount:-amount;}
     editingTxId=null;
   } else {
-    nuovoTxId=nextId();
-    state.transactions.push({id:nuovoTxId,amount,desc,cat:selectedCat,type:selectedType,date:date||isoLocale(new Date()),contoId,tag});
+    parti.forEach((p,k)=>{
+      const id=nextId(); if(k===0) nuovoTxId=id;
+      state.transactions.push({id,amount:p.amount,desc,cat:selectedCat,type:selectedType,date:date||isoLocale(new Date()),contoId,tag:p.tag});
+    });
     if(contoId){const c=state.conti.find(c=>c.id===contoId);if(c)c.saldo+=selectedType==='entrata'?amount:-amount;}
   }
+  selectedMeta=null;
   snapshotPatrimonio();saveState();closeModal('addModal');renderAll();scheduleSync();
-  toast(wasEdit?'Transazione aggiornata':(selectedType==='entrata'?'Entrata registrata':'Uscita registrata'),'ok');
-  if(nuovoTxId) proponiCollegamento(nuovoTxId);
+  toast(meta?`Divisa: €${fmt(parti[0].amount)} a te, €${fmt(parti[1].amount)} a ${meta}`
+            :wasEdit?'Transazione aggiornata':(selectedType==='entrata'?'Entrata registrata':'Uscita registrata'),'ok');
+  if(nuovoTxId && !meta) proponiCollegamento(nuovoTxId);
 }
 
 // ── Dai movimenti ai crediti/debiti ────────────────────────────
@@ -2391,6 +2433,28 @@ function mostraAnteprimaScontrino(){
   btn.style.display='block';
 }
 
+// ── DIVIDI A METÀ ─────────────────────────────────────────────
+// Una spesa divisa diventa due voci: la tua metà (con i tuoi tag, di solito nessuno)
+// e quella dell'altra persona (con il suo tag). Il centesimo dispari resta a te.
+function dividiAMeta(importo, tags, persona){
+  const c=Math.round((Number(importo)||0)*100), loro=Math.floor(c/2), mia=c-loro;
+  const base=tags||[];
+  const mie=base.filter(t=>t!==persona);
+  return [
+    { c:mia,  tags:mie },
+    { c:loro, tags:[...new Set([...mie, persona])] }
+  ];
+}
+function chipsMeta(scelto, onPick){
+  const tags=allTags();
+  if(!tags.length) return '<div style="font-size:12px;color:var(--text3)">Crea prima un tag per la persona (Impostazioni → Tag).</div>';
+  return `<button class="tag-chip${!scelto?' selected':''}" onclick="${onPick}(null)">No</button>`
+    + tags.map(t=>{
+        const on=scelto===t, q=esc(t).replace(/'/g,"\\'");
+        return `<button class="tag-chip${on?' selected':''}" onclick="${onPick}('${q}')">${on?'✓':'½'} ${esc(t)}</button>`;
+      }).join('');
+}
+
 // ── EDITOR SCONTRINO ──────────────────────────────────────────
 // Si lavora sui singoli articoli: la ripartizione per categoria è
 // il risultato, non l'oggetto della modifica. Correggere la categoria
@@ -2434,7 +2498,8 @@ function renderSplitEditor(){
         <input type="text" class="art-name" value="${esc(a.nome)}" placeholder="Nome articolo"
                oninput="aggiornaNomeArticolo(${i},this.value)" aria-label="Nome articolo">
         <button class="art-cat" onclick="cambiaCategoriaArticolo(${i})">${c?esc(c.label.replace(/^\S+\s/,'')):'Scegli categoria'}${
-          Array.isArray(a.tags) ? ' · '+(a.tags.length?esc(a.tags.join(', ')):'senza tag') : ''}
+          Array.isArray(a.tags) ? ' · '+(a.tags.length?esc(a.tags.join(', ')):'senza tag') : ''}${
+          a.metaCon ? ' · ½ con '+esc(a.metaCon) : ''}
           <svg class="art-chev"><use href="#i-chevron"/></svg></button>
       </span>
       <input type="number" class="art-amount" value="${a.prezzo}" step="0.01" inputmode="decimal"
@@ -2460,11 +2525,16 @@ function gruppiSplit(){
   const m=new Map();
   splitData.articoli.forEach(a=>{
     if(!a.cat || cent(a.prezzo)<=0) return;
-    const tags=[...tagEffettivi(a)].sort();
-    const k=a.cat+'|'+tags.join(',');
-    const g=m.get(k)||{cat:a.cat,tags,c:0};
-    g.c+=cent(a.prezzo);
-    m.set(k,g);
+    const parti = a.metaCon ? dividiAMeta(a.prezzo, tagEffettivi(a), a.metaCon)
+                            : [{c:cent(a.prezzo), tags:tagEffettivi(a)}];
+    parti.forEach(p=>{
+      if(p.c<=0) return;
+      const tags=[...p.tags].sort();
+      const k=a.cat+'|'+tags.join(',');
+      const g=m.get(k)||{cat:a.cat,tags,c:0};
+      g.c+=p.c;
+      m.set(k,g);
+    });
   });
   return [...m.values()].map(g=>({cat:g.cat,tags:g.tags,importo:g.c/100}))
                         .sort((x,y)=>y.importo-x.importo);
@@ -2558,6 +2628,7 @@ function cambiaCategoriaArticolo(i){
   document.getElementById('split-cat-titolo').textContent=splitData.articoli[i].nome||'Nuovo articolo';
   renderArtCatGrid();
   renderArtTagPicker();
+  renderArtMetaPicker();
   openModal('splitCatModal');
 }
 function renderArtCatGrid(){
@@ -2592,6 +2663,20 @@ function artToggleTag(t){
   const k=a.tags.indexOf(t);
   if(k>=0) a.tags.splice(k,1); else a.tags.push(t);
   renderArtTagPicker();
+}
+function renderArtMetaPicker(){
+  const i=artInModifica; if(i===null) return;
+  const a=splitData.articoli[i];
+  document.getElementById('split-art-meta-picker').innerHTML=chipsMeta(a.metaCon||null,'artScegliMeta');
+  const info=document.getElementById('split-art-meta-info');
+  if(a.metaCon && cent(a.prezzo)>0){
+    const [mia,loro]=dividiAMeta(a.prezzo,[],a.metaCon);
+    info.textContent=`€${fmt(mia.c/100)} a te · €${fmt(loro.c/100)} a ${a.metaCon}`;
+  } else info.textContent='';
+}
+function artScegliMeta(t){
+  splitData.articoli[artInModifica].metaCon=t||null;
+  renderArtMetaPicker();
 }
 /** Tag che finiranno davvero sulla transazione di questo articolo */
 function tagEffettivi(a){
@@ -3530,6 +3615,7 @@ function deleteTag(t){
 
 // ── TAG PICKER nel form transazione ───────────────────────────
 let selectedTags=[];
+let selectedMeta=null;
 function renderTagPicker(){
   const el=document.getElementById('add-tag-picker'); if(!el) return;
   const tags=allTags();
